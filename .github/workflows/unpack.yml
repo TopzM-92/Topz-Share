@@ -1,0 +1,100 @@
+name: Unpack Source Zip
+
+# I-upload ang zip sa incoming/ (halimbawa: incoming/update.zip).
+# Awtomatiko itong ia-unzip sa root ng repo, ide-delete ang zip, magko-commit,
+# at tatawag ng CI.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "incoming/*.zip"
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: "Path ng zip sa repo"
+        default: "incoming/update.zip"
+        required: true
+      strip_top_folder:
+        description: "Alisin ang nag-iisang top-level folder ng zip?"
+        type: boolean
+        default: true
+
+concurrency:
+  group: unpack
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Hanapin ang zip files
+        id: find
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            ls "${{ inputs.zip_path }}" > zips.txt
+          else
+            ls incoming/*.zip > zips.txt
+          fi
+          cat zips.txt
+          echo "count=$(wc -l < zips.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: I-unzip at i-copy
+        if: steps.find.outputs.count != '0'
+        run: |
+          STRIP="${{ github.event_name == 'workflow_dispatch' && inputs.strip_top_folder || 'true' }}"
+          while read -r zip; do
+            echo "Unpacking $zip"
+            tmp="$(mktemp -d)"
+            unzip -q -o "$zip" -d "$tmp"
+
+            # Alisin ang __MACOSX at hidden junk
+            rm -rf "$tmp/__MACOSX"
+
+            src="$tmp"
+            if [ "$STRIP" = "true" ]; then
+              entries=$(find "$tmp" -mindepth 1 -maxdepth 1 | wc -l)
+              if [ "$entries" = "1" ] && [ -d "$(find "$tmp" -mindepth 1 -maxdepth 1)" ]; then
+                src="$(find "$tmp" -mindepth 1 -maxdepth 1)"
+              fi
+            fi
+
+            # Huwag hayaang masulatan ng zip ang workflows at .git
+            rm -rf "$src/.git" "$src/.github/workflows"
+
+            rsync -a "$src"/ ./
+            git rm -q -f "$zip"
+          done < zips.txt
+
+      - name: Commit at push
+        if: steps.find.outputs.count != '0'
+        id: commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Walang pagbabago."
+          else
+            git commit -m "chore: unpack source zip"
+            git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Ang push gamit ang GITHUB_TOKEN ay hindi nagti-trigger ng ibang workflow,
+      # kaya manu-mano nating tinatawag ang CI.
+      - name: Patakbuhin ang CI
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run ci.yml --ref "${{ github.ref_name }}"
