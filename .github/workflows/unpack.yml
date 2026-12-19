@@ -63,8 +63,13 @@ jobs:
             src="$tmp"
             if [ "$STRIP" = "true" ]; then
               entries=$(find "$tmp" -mindepth 1 -maxdepth 1 | wc -l)
-              if [ "$entries" = "1" ] && [ -d "$(find "$tmp" -mindepth 1 -maxdepth 1)" ]; then
-                src="$(find "$tmp" -mindepth 1 -maxdepth 1)"
+              only="$(find "$tmp" -mindepth 1 -maxdepth 1)"
+              # Alisin lang ang wrapper folder kung ito mismo ang project root
+              # (may settings.gradle.kts o app/ sa loob). Kapag "app/" mismo ang
+              # nag-iisang folder sa zip, huwag itong alisin.
+              if [ "$entries" = "1" ] && [ -d "$only" ] \
+                 && { [ -f "$only/settings.gradle.kts" ] || [ -d "$only/app" ]; }; then
+                src="$only"
               fi
             fi
 
